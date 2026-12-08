@@ -1,7 +1,7 @@
-.env
+.env.*
+!.env
+.venv/
+.uv-cache/
+__pycache__/
 .chainlit/
 .files/
-app/.chainlit/
-app/.files/
-__pycache__/
-*.pyc
