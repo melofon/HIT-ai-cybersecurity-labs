@@ -42,7 +42,7 @@ def show_step(step: Step):
                     st.warning("Block", icon="🚫")
                 st.json(step.content)
             case "answer":
-                st.text(step.content)
+                st.markdown(step.content)
             case "error":
                 st.error(f"{step.title}: {step.content}")
             case _:
@@ -53,7 +53,7 @@ def show_step(step: Step):
                     if isinstance(step.content, dict):
                         st.json(step.content)
                     else:
-                        st.text(step.content)
+                        st.markdown(step.content)
 
 
 def main():
