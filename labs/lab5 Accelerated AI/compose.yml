@@ -1,89 +1,115 @@
 services:
   # ------------------------------------------------------------
-  # Kafka (KRaft mode, no Zookeeper)
+  # Redpanda (Kafka-compatible broker + HTTP Pandaproxy :8082)
   # ------------------------------------------------------------
-  kafka:
-    image: confluentinc/cp-kafka:7.5.0
-    container_name: kafka
+  redpanda:
+    image: redpandadata/redpanda:v24.1.5
+    container_name: lab5-redpanda
+    command:
+      - redpanda
+      - start
+      - --mode
+      - dev-container
+      - --smp
+      - "1"
+      - --memory
+      - 1G
+      - --reserve-memory
+      - 0M
+      - --node-id
+      - "0"
+      - --check=false
+      - --kafka-addr
+      - internal://0.0.0.0:29092,external://0.0.0.0:9092
+      - --advertise-kafka-addr
+      - internal://redpanda:29092,external://localhost:9092
+      - --pandaproxy-addr
+      - internal://0.0.0.0:28082,external://0.0.0.0:8082
+      - --advertise-pandaproxy-addr
+      - internal://redpanda:28082,external://localhost:8082
+      - --rpc-addr
+      - 0.0.0.0:33145
+      - --advertise-rpc-addr
+      - redpanda:33145
     ports:
-      - "9092:9092"
-      - "29092:29092"
-    environment:
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,PLAINTEXT_HOST://0.0.0.0:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
-      # KRaft requires formatted storage directory
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-    volumes:
-      - kafka-data:/var/lib/kafka/data
+      - "9092:9092"   # Kafka API (optional)
+      - "8082:8082"   # Redpanda HTTP Proxy (Pandaproxy) - used by Locust & Worker
+      - "9644:9644"   # Redpanda Admin API
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - rpk cluster info --brokers=localhost:29092 > /dev/null 2>&1
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
     networks:
-      - pipeline-net
+      - lab5-net
+
+  # One-shot topic bootstrap (1-partition & 4-partition topics for scaling experiments)
+  redpanda-init:
+    image: redpandadata/redpanda:v24.1.5
+    container_name: lab5-redpanda-init
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        rpk topic create secops.raw.1p -p 1 -r 1 --brokers=redpanda:29092 || true
+        rpk topic create secops.raw.4p -p 4 -r 1 --brokers=redpanda:29092 || true
+        rpk topic create secops.alerts -p 1 -r 1 --brokers=redpanda:29092 || true
+        rpk topic list --brokers=redpanda:29092
+    restart: "no"
+    networks:
+      - lab5-net
 
   # ------------------------------------------------------------
-  # Redpanda Console (Kafka UI)
+  # ClickStack Local All-in-One (ClickHouse + OTel Collector + HyperDX UI, no login required)
+  # ------------------------------------------------------------
+  clickstack:
+    image: clickhouse/clickstack-local:latest
+    container_name: lab5-clickstack
+    environment:
+      HYPERDX_OTEL_BATCH_TIMEOUT: "1s"
+      HYPERDX_OTEL_BATCH_SEND_BATCH_SIZE: "200"
+    ports:
+      - "8080:8080"   # ClickStack (HyperDX) UI
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "8123:8123"   # ClickHouse HTTP (for Streamlit & CSV export)
+    volumes:
+      - clickstack-db:/data/db
+      - clickstack-ch-data:/var/lib/clickhouse
+    restart: unless-stopped
+    networks:
+      - lab5-net
+
+  # ------------------------------------------------------------
+  # Optional Redpanda Console (start with: docker compose --profile debug up -d)
   # ------------------------------------------------------------
   redpanda-console:
-    image: redpandadata/console:latest
-    container_name: redpanda-console
-    ports:
-      - "8080:8080"
+    image: redpandadata/console:v2.6.1
+    container_name: lab5-redpanda-console
+    profiles:
+      - debug
     environment:
-      KAFKA_BROKERS: kafka:9092
+      KAFKA_BROKERS: redpanda:29092
+    ports:
+      - "8081:8080"
     depends_on:
-      - kafka
+      redpanda:
+        condition: service_healthy
+    restart: unless-stopped
     networks:
-      - pipeline-net
-
-  # ------------------------------------------------------------
-  # Jaeger (all-in-one)
-  # ------------------------------------------------------------
-  jaeger:
-    image: jaegertracing/all-in-one:latest
-    container_name: jaeger
-    environment:
-      - OTEL_ENABLED=true
-    ports:
-      - "16686:16686"   # Jaeger UI
-      #- "8888:8888"
-      #- "8889:8889"
-      - "4317:4317" # OTLP gRPC
-      - "4318:4318" # OTLP HTTP
-    networks:
-      - pipeline-net
-
-  # ------------------------------------------------------------
-  # JupyterLab 
-  # ------------------------------------------------------------
-  jupyter:
-    image: jupyter/scipy-notebook:latest
-    container_name: jupyter
-    ports:
-      - "8888:8888"
-    volumes:
-      - ./notebooks:/home/jovyan/work
-    environment:
-      JUPYTER_ENABLE_LAB: "yes"
-    command: >
-      start-notebook.sh
-      --ServerApp.token=''
-      --ServerApp.password=''
-      --ServerApp.allow_origin='*'
-    networks:
-      - pipeline-net
+      - lab5-net
 
 networks:
-  pipeline-net:
+  lab5-net:
     driver: bridge
 
 volumes:
-  kafka-data:
+  clickstack-db:
+  clickstack-ch-data:

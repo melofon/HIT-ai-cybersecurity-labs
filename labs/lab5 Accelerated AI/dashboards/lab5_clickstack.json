@@ -1,0 +1,162 @@
+{
+  "version": "1.0.0",
+  "name": "Lab 5 — High-Load ML Infrastructure Pipeline",
+  "description": "Throughput, Consumer Lag, Utilization, Latency Decomposition (p50/p95), and MITRE ATT&CK Alerts across experiment run_id and engines.",
+  "tags": ["lab5", "high-load", "cybersecurity", "treelite"],
+  "tiles": [
+    {
+      "id": "tile-throughput",
+      "x": 0,
+      "y": 0,
+      "w": 12,
+      "h": 4,
+      "config": {
+        "name": "Worker Throughput (EPS) by Run & Engine",
+        "displayType": "line",
+        "source": "Metrics",
+        "select": [
+          {
+            "aggFn": "avg",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "gauge",
+            "metricName": "lab5.worker.throughput_eps",
+            "alias": "Throughput (EPS)"
+          }
+        ],
+        "where": "",
+        "groupBy": "Attributes['run_id'], Attributes['engine']"
+      }
+    },
+    {
+      "id": "tile-lag",
+      "x": 12,
+      "y": 0,
+      "w": 12,
+      "h": 4,
+      "config": {
+        "name": "Redpanda Consumer Lag (Backlog)",
+        "displayType": "line",
+        "source": "Metrics",
+        "select": [
+          {
+            "aggFn": "max",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "gauge",
+            "metricName": "lab5.consumer.lag",
+            "alias": "Consumer Lag"
+          }
+        ],
+        "where": "",
+        "groupBy": "Attributes['run_id'], Attributes['engine']"
+      }
+    },
+    {
+      "id": "tile-e2e-p95",
+      "x": 0,
+      "y": 4,
+      "w": 12,
+      "h": 4,
+      "config": {
+        "name": "End-to-End Latency p95 (ms)",
+        "displayType": "line",
+        "source": "Metrics",
+        "select": [
+          {
+            "aggFn": "quantile",
+            "level": 0.95,
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "histogram",
+            "metricName": "lab5.e2e_latency.ms",
+            "alias": "E2E p95 (ms)"
+          }
+        ],
+        "where": "",
+        "groupBy": "Attributes['run_id'], Attributes['engine']"
+      }
+    },
+    {
+      "id": "tile-latency-decomp",
+      "x": 12,
+      "y": 4,
+      "w": 12,
+      "h": 4,
+      "config": {
+        "name": "Queue Wait vs Inference Latency p50 (ms)",
+        "displayType": "line",
+        "source": "Metrics",
+        "select": [
+          {
+            "aggFn": "quantile",
+            "level": 0.5,
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "histogram",
+            "metricName": "lab5.queue_wait.ms",
+            "alias": "Queue Wait p50 (ms)"
+          },
+          {
+            "aggFn": "quantile",
+            "level": 0.5,
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "histogram",
+            "metricName": "lab5.inference.ms",
+            "alias": "Inference p50 (ms/ev)"
+          }
+        ],
+        "where": "",
+        "groupBy": "Attributes['run_id']"
+      }
+    },
+    {
+      "id": "tile-util",
+      "x": 0,
+      "y": 8,
+      "w": 12,
+      "h": 4,
+      "config": {
+        "name": "Worker Utilization (%)",
+        "displayType": "line",
+        "source": "Metrics",
+        "select": [
+          {
+            "aggFn": "avg",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "gauge",
+            "metricName": "lab5.worker.utilization_pct",
+            "alias": "Utilization (%)"
+          }
+        ],
+        "where": "",
+        "groupBy": "Attributes['run_id'], Attributes['engine']"
+      }
+    },
+    {
+      "id": "tile-mitre-alerts",
+      "x": 12,
+      "y": 8,
+      "w": 12,
+      "h": 4,
+      "config": {
+        "name": "Detected Security Alerts by MITRE ATT&CK Tactic",
+        "displayType": "table",
+        "source": "Logs",
+        "select": [
+          {
+            "aggFn": "count",
+            "aggCondition": "",
+            "valueExpression": "",
+            "alias": "Alert Count"
+          }
+        ],
+        "where": "EventName = 'security.anomaly'",
+        "whereLanguage": "sql",
+        "groupBy": "LogAttributes['lab5.run_id'], LogAttributes['mitre.tactic'], LogAttributes['mitre.technique']"
+      }
+    }
+  ]
+}

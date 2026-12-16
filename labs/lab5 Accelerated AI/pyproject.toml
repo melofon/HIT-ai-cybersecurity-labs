@@ -1,0 +1,42 @@
+[project]
+name = "lab5-accelerated-ai"
+version = "0.2.0"
+description = "Lab 5 — High-Load ML Infrastructure Pipeline (Redpanda Pandaproxy + Locust + Treelite + Dynamic Batching Server + ClickStack)"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "httpx>=0.27,<1",
+    "joblib>=1.4,<2",
+    "locust>=2.31,<3",
+    "numpy>=1.26,<3",
+    "opentelemetry-api>=1.27,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.27,<2",
+    "opentelemetry-sdk>=1.27,<2",
+    "pandas>=2.2,<3",
+    "plotly>=5.24,<7",
+    "psutil>=6.0,<8",
+    "python-dotenv>=1.0,<2",
+    "rich>=13.7,<15",
+    "scikit-learn>=1.5,<2",
+    "streamlit>=1.40,<2",
+    "treelite>=4.3,<5",
+    "typer>=0.12,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<9",
+]
+
+[project.scripts]
+lab5-train = "lab5.train:app"
+lab5-server = "lab5.server:app"
+lab5-worker = "lab5.worker:app"
+lab5-export = "lab5.export:app"
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lab5"]

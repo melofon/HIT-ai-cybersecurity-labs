@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+models/*.joblib
+models/*.tl
+models/*.json
+exports/
+reports/
+*.csv
+*.tsv
+.ipynb_checkpoints/
