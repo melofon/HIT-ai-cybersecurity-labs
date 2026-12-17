@@ -1,31 +1,43 @@
 {
   "version": "1.0.0",
-  "name": "Lab 5 — High-Load ML Infrastructure Pipeline",
-  "description": "Throughput, Consumer Lag, Utilization, Latency Decomposition (p50/p95), and MITRE ATT&CK Alerts across experiment run_id and engines.",
-  "tags": ["lab5", "high-load", "cybersecurity", "treelite"],
+  "name": "Lab 5 — High-Load Pipeline",
+  "description": "Overload signals per run_id: produced vs processed, lag, latency, utilization and MITRE ATT&CK alerts.",
+  "tags": [
+    "lab5"
+  ],
   "tiles": [
     {
-      "id": "tile-throughput",
+      "id": "tile-produced-processed",
       "x": 0,
       "y": 0,
       "w": 12,
-      "h": 4,
+      "h": 8,
       "config": {
-        "name": "Worker Throughput (EPS) by Run & Engine",
+        "name": "1. Produced vs Processed - a gap means overload",
         "displayType": "line",
         "source": "Metrics",
         "select": [
           {
-            "aggFn": "avg",
+            "aggFn": "increase",
             "aggCondition": "",
             "valueExpression": "",
-            "metricType": "gauge",
-            "metricName": "lab5.worker.throughput_eps",
-            "alias": "Throughput (EPS)"
+            "metricType": "sum",
+            "metricName": "lab5.events.produced",
+            "alias": "Produced"
+          },
+          {
+            "aggFn": "increase",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "sum",
+            "metricName": "lab5.events.processed",
+            "alias": "Processed"
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id'], Attributes['engine']"
+        "groupBy": "Attributes['run_id']",
+        "granularity": "15 second",
+        "lineInterpolation": "linear"
       }
     },
     {
@@ -33,92 +45,98 @@
       "x": 12,
       "y": 0,
       "w": 12,
-      "h": 4,
+      "h": 8,
       "config": {
-        "name": "Redpanda Consumer Lag (Backlog)",
+        "name": "2. Consumer Lag (events waiting in Redpanda)",
         "displayType": "line",
         "source": "Metrics",
         "select": [
           {
-            "aggFn": "max",
+            "aggFn": "sum",
             "aggCondition": "",
             "valueExpression": "",
             "metricType": "gauge",
             "metricName": "lab5.consumer.lag",
-            "alias": "Consumer Lag"
+            "alias": "Lag"
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id'], Attributes['engine']"
+        "groupBy": "Attributes['run_id']",
+        "granularity": "15 second",
+        "lineInterpolation": "linear"
       }
     },
     {
       "id": "tile-e2e-p95",
       "x": 0,
-      "y": 4,
+      "y": 8,
       "w": 12,
-      "h": 4,
+      "h": 8,
       "config": {
-        "name": "End-to-End Latency p95 (ms)",
+        "name": "3. End-to-End Latency p95 (ms) - SLA is 1000 ms",
         "displayType": "line",
         "source": "Metrics",
         "select": [
           {
             "aggFn": "quantile",
-            "level": 0.95,
             "aggCondition": "",
             "valueExpression": "",
             "metricType": "histogram",
             "metricName": "lab5.e2e_latency.ms",
-            "alias": "E2E p95 (ms)"
+            "alias": "E2E p95",
+            "level": 0.95
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id'], Attributes['engine']"
+        "groupBy": "Attributes['run_id']",
+        "granularity": "15 second",
+        "lineInterpolation": "linear"
       }
     },
     {
       "id": "tile-latency-decomp",
       "x": 12,
-      "y": 4,
+      "y": 8,
       "w": 12,
-      "h": 4,
+      "h": 8,
       "config": {
-        "name": "Queue Wait vs Inference Latency p50 (ms)",
+        "name": "4. Where the time goes: Queue Wait vs Inference p50 (ms)",
         "displayType": "line",
         "source": "Metrics",
         "select": [
           {
             "aggFn": "quantile",
-            "level": 0.5,
             "aggCondition": "",
             "valueExpression": "",
             "metricType": "histogram",
             "metricName": "lab5.queue_wait.ms",
-            "alias": "Queue Wait p50 (ms)"
+            "alias": "Queue wait",
+            "level": 0.5
           },
           {
             "aggFn": "quantile",
-            "level": 0.5,
             "aggCondition": "",
             "valueExpression": "",
             "metricType": "histogram",
             "metricName": "lab5.inference.ms",
-            "alias": "Inference p50 (ms/ev)"
+            "alias": "Inference per event",
+            "level": 0.5
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id']"
+        "groupBy": "Attributes['run_id']",
+        "granularity": "15 second",
+        "lineInterpolation": "linear"
       }
     },
     {
       "id": "tile-util",
       "x": 0,
-      "y": 8,
+      "y": 16,
       "w": 12,
-      "h": 4,
+      "h": 8,
       "config": {
-        "name": "Worker Utilization (%)",
+        "name": "5. Worker Utilization (%) - above 90 % is saturated",
         "displayType": "line",
         "source": "Metrics",
         "select": [
@@ -128,21 +146,23 @@
             "valueExpression": "",
             "metricType": "gauge",
             "metricName": "lab5.worker.utilization_pct",
-            "alias": "Utilization (%)"
+            "alias": "Utilization"
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id'], Attributes['engine']"
+        "groupBy": "Attributes['run_id']",
+        "granularity": "15 second",
+        "lineInterpolation": "linear"
       }
     },
     {
       "id": "tile-mitre-alerts",
       "x": 12,
-      "y": 8,
+      "y": 16,
       "w": 12,
-      "h": 4,
+      "h": 8,
       "config": {
-        "name": "Detected Security Alerts by MITRE ATT&CK Tactic",
+        "name": "6. Security Alerts by MITRE ATT&CK Technique",
         "displayType": "table",
         "source": "Logs",
         "select": [
@@ -150,13 +170,36 @@
             "aggFn": "count",
             "aggCondition": "",
             "valueExpression": "",
-            "alias": "Alert Count"
+            "alias": "Alerts"
           }
         ],
         "where": "EventName = 'security.anomaly'",
-        "whereLanguage": "sql",
-        "groupBy": "LogAttributes['lab5.run_id'], LogAttributes['mitre.tactic'], LogAttributes['mitre.technique']"
+        "groupBy": "LogAttributes['lab5.run_id'] AS run_id, LogAttributes['mitre.technique'] AS technique",
+        "whereLanguage": "sql"
       }
+    }
+  ],
+  "filters": [
+    {
+      "id": "filter-run",
+      "type": "QUERY_EXPRESSION",
+      "name": "run_id (charts)",
+      "expression": "Attributes['run_id']",
+      "source": "Metrics",
+      "sourceMetricType": "gauge",
+      "appliesToSourceIds": [
+        "Metrics"
+      ]
+    },
+    {
+      "id": "filter-run-alerts",
+      "type": "QUERY_EXPRESSION",
+      "name": "run_id (alerts)",
+      "expression": "LogAttributes['lab5.run_id']",
+      "source": "Logs",
+      "appliesToSourceIds": [
+        "Logs"
+      ]
     }
   ]
 }

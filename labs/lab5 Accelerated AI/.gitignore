@@ -6,8 +6,8 @@ __pycache__/
 models/*.joblib
 models/*.tl
 models/*.json
-exports/
 reports/
-*.csv
+exports/*
+!exports/lab5_comparison.csv
 *.tsv
 .ipynb_checkpoints/

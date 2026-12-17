@@ -1,0 +1,4 @@
+run_id,engine,workers,produced_events,processed_events,anomalies_detected,avg_batch_size,avg_throughput_eps,peak_throughput_eps,avg_util_pct,max_util_pct,max_consumer_lag,mean_queue_wait_ms,mean_preprocess_ms,mean_inference_ms,mean_e2e_ms,p95_e2e_ms,p99_e2e_ms,max_e2e_ms,peak_health,sla_status
+exp0_baseline,sklearn-single,1,3400,440,131,1.0,5.2,12.7,45.7,99.1,1020,16728.64,0.72,87.32,16816.76,14651.9,14930.38,32192.83,OVERLOADED,FAIL
+exp1_treelite,treelite,1,1900,940,282,20.0,62.8,103.3,1.6,4.5,20,195.19,0.01,0.24,200.24,426.56,485.31,278.29,NORMAL,FAIL
+exp3_dynbatch,remote,2,2488,3836,1160,12.62,126.5,299.7,22.3,59.5,282,4012.16,0.01,2.14,4035.72,13566.04,14713.21,14920.75,HIGH_LOAD,FAIL

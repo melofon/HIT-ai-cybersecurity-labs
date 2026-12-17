@@ -39,6 +39,7 @@ class TelemetryBundle:
     queue_wait_ms: Any
     preprocess_ms: Any
     inference_ms: Any
+    enrich_ms: Any
     e2e_latency_ms: Any
     batch_size_hist: Any
     throughput_eps: Any
@@ -106,15 +107,15 @@ def init_telemetry(
     metric_reader = PeriodicExportingMetricReader(
         metric_exporter, export_interval_millis=metric_export_interval_ms
     )
-    # Fine-grained latency buckets spanning 0.05ms (Treelite) up to 30,000ms (overloaded baseline)
+    # Fine-grained latency buckets spanning 0.05ms (Treelite) up to 120,000ms (overloaded baseline)
     latency_views = [
         View(
             instrument_name=name,
             aggregation=ExplicitBucketHistogramAggregation(
-                boundaries=[0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 15000.0, 30000.0]
+                boundaries=[0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 150.0, 250.0, 350.0, 500.0, 750.0, 1000.0, 2500.0, 5000.0, 10000.0, 20000.0, 30000.0, 60000.0, 120000.0]
             ),
         )
-        for name in ("lab5.queue_wait.ms", "lab5.preprocess.ms", "lab5.inference.ms", "lab5.e2e_latency.ms")
+        for name in ("lab5.queue_wait.ms", "lab5.preprocess.ms", "lab5.inference.ms", "lab5.enrich.ms", "lab5.e2e_latency.ms")
     ]
     meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader], views=latency_views)
     metrics.set_meter_provider(meter_provider)
@@ -144,12 +145,13 @@ def init_telemetry(
         queue_wait_ms=meter.create_histogram("lab5.queue_wait.ms", unit="ms", description="Time spent waiting in Redpanda queue"),
         preprocess_ms=meter.create_histogram("lab5.preprocess.ms", unit="ms", description="Feature encoding latency per batch"),
         inference_ms=meter.create_histogram("lab5.inference.ms", unit="ms", description="ML inference latency per batch"),
+        enrich_ms=meter.create_histogram("lab5.enrich.ms", unit="ms", description="Simulated threat-intel lookup time per event"),
         e2e_latency_ms=meter.create_histogram("lab5.e2e_latency.ms", unit="ms", description="End-to-end latency from producer to scored alert"),
         batch_size_hist=meter.create_histogram("lab5.batch.size", unit="1", description="Consumed batch size"),
         throughput_eps=meter.create_gauge("lab5.worker.throughput_eps", unit="1/s", description="Worker rolling throughput (events/sec)"),
         utilization_pct=meter.create_gauge("lab5.worker.utilization_pct", unit="%", description="Worker busy-time utilization percentage"),
         cpu_pct=meter.create_gauge("lab5.worker.cpu_pct", unit="%", description="Worker process CPU usage"),
-        consumer_lag=meter.create_gauge("lab5.consumer.lag", unit="1", description="Estimated Redpanda consumer lag"),
+        consumer_lag=meter.create_gauge("lab5.consumer.lag", unit="1", description="Events waiting in the partitions owned by this worker (sum over workers = backlog)"),
         health_level=meter.create_gauge("lab5.pipeline.health_level", unit="1", description="0=NORMAL, 1=HIGH_LOAD, 2=OVERLOADED"),
     )
 

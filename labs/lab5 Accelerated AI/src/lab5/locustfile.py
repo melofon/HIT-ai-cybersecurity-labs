@@ -1,17 +1,20 @@
 """
 Lab 5 Locust Load Generator -> Redpanda HTTP Proxy (Pandaproxy :8082).
 
-Run interactive Web UI (http://localhost:8089):
+Manual load - set users, run_id and topic in the Web UI (http://localhost:8089):
     uv run locust -f src/lab5/locustfile.py
 
-Run automated workload shape (normal | burst | sustained | attack_surge | step):
-    $env:LAB5_SHAPE="burst"; uv run locust -f src/lab5/locustfile.py --headless --run-time 45s --run-id exp0_baseline
+Scripted load - starts by itself, Web UI stays available, exits 15 s after the end:
+    uv run locust -f src/lab5/locustfile.py --shape burst --run-id exp0_baseline --autostart --autoquit 15
+
+Shapes: normal | burst | sustained | attack_surge | step (see _SHAPE_SCHEDULES below)
 """
 
 from __future__ import annotations
 
 import os
 import random
+import sys
 
 from locust import HttpUser, LoadTestShape, constant_throughput, events, task
 from opentelemetry.trace import SpanKind
@@ -21,12 +24,25 @@ from lab5.events import epoch_ms, generate_event
 from lab5.pandaproxy import VND_KAFKA_JSON_V2, VND_KAFKA_V2
 from lab5.telemetry import TelemetryBundle, init_telemetry, inject_trace_context
 
+
+
+def _selected_shape() -> str:
+    """Locust needs the shape while importing this file, i.e. before it parses the command line."""
+    for i, arg in enumerate(sys.argv):
+        if arg == "--shape" and i + 1 < len(sys.argv):
+            return sys.argv[i + 1].strip().lower()
+        if arg.startswith("--shape="):
+            return arg.split("=", 1)[1].strip().lower()
+    return os.getenv("LAB5_SHAPE", "").strip().lower()
+
+
+_SELECTED_SHAPE = _selected_shape()
 _SETTINGS = load_settings()
 _TELEMETRY: TelemetryBundle | None = None
 _RUN_CONFIG: dict[str, object] = {
     "run_id": os.getenv("LAB5_RUN_ID", "exp0_baseline"),
     "target_topic": os.getenv("LAB5_TARGET_TOPIC", _SETTINGS.topic_1p),
-    "profile": os.getenv("LAB5_SHAPE", "manual"),
+    "profile": _SELECTED_SHAPE or "manual",
     "trace_sample_rate": float(os.getenv("LAB5_TRACE_SAMPLE_RATE", "0.10")),
     "produce_batch": int(os.getenv("LAB5_PRODUCE_BATCH", "1")),
 }
@@ -40,6 +56,13 @@ def _add_custom_arguments(parser) -> None:
         type=str,
         default=os.getenv("LAB5_RUN_ID", "exp0_baseline"),
         help="Experiment run_id tag sent to Redpanda & ClickStack",
+    )
+    parser.add_argument(
+        "--shape",
+        type=str,
+        default=_SELECTED_SHAPE,
+        include_in_web_ui=False,
+        help="Scripted load shape: normal, burst, sustained, attack_surge, step",
     )
     parser.add_argument(
         "--target-topic",
@@ -139,7 +162,7 @@ class BaseSecurityEndpointUser(HttpUser):
                 span.set_attribute("lab5.batch_size", batch_n)
                 span.set_attribute("lab5.is_compromised_host", self.is_compromised)
 
-                self.client.post(
+                resp = self.client.post(
                     f"/topics/{topic}",
                     headers=headers,
                     json={"records": records},
@@ -162,14 +185,14 @@ class BaseSecurityEndpointUser(HttpUser):
                         },
                     }
                 )
-            self.client.post(
+            resp = self.client.post(
                 f"/topics/{topic}",
                 headers=headers,
                 json={"records": records},
                 name=f"POST /topics/{topic} ({'attack' if self.is_compromised else 'normal'})",
             )
 
-        if _TELEMETRY is not None:
+        if _TELEMETRY is not None and resp.ok:
             _TELEMETRY.events_produced.add(
                 batch_n,
                 attributes={"run_id": run_id, "load_profile": profile, "topic": topic},
@@ -199,24 +222,25 @@ class CompromisedHostUser(BaseSecurityEndpointUser):
 
 
 # ---------------------------------------------------------------------
-# Optional automated LoadTestShape profiles (enabled via LAB5_SHAPE env)
+# Optional automated LoadTestShape profiles (enabled via --shape)
 # ---------------------------------------------------------------------
-_SELECTED_SHAPE = os.getenv("LAB5_SHAPE", "").strip().lower()
-
 _SHAPE_SCHEDULES: dict[str, list[tuple[int, int, float]]] = {
     # (end_second, target_users, spawn_rate)  -- each user sends ~5 req/s
     "normal": [(60, 5, 5.0)],                                          # ~25 EPS steady
     "burst": [(10, 5, 5.0), (25, 40, 20.0), (45, 5, 20.0)],            # 25 -> 200 -> 25 EPS
     "sustained": [(60, 50, 25.0)],                                     # ~250 EPS sustained
-    "attack_surge": [(10, 10, 10.0), (40, 100, 30.0), (55, 10, 30.0)], # 50 -> 500 -> 50 EPS
+    "attack_surge": [(10, 5, 5.0), (40, 40, 20.0), (55, 5, 20.0)],    # burst with a longer peak; use with --produce-batch 5
     "step": [(15, 10, 10.0), (30, 25, 15.0), (45, 50, 20.0), (60, 80, 25.0)],
 }
 
-if _SELECTED_SHAPE in _SHAPE_SCHEDULES:
+if _SELECTED_SHAPE and _SELECTED_SHAPE not in _SHAPE_SCHEDULES:
+    sys.exit(f"Unknown --shape '{_SELECTED_SHAPE}'. Choose from: {', '.join(_SHAPE_SCHEDULES)}")
+
+if _SELECTED_SHAPE:
     _ACTIVE_STAGES = _SHAPE_SCHEDULES[_SELECTED_SHAPE]
 
     class LabWorkloadShape(LoadTestShape):
-        """Automated Lab 2b-inspired load profile (controlled by LAB5_SHAPE)."""
+        """Automated Lab 2b-inspired load profile (selected with --shape)."""
 
         def tick(self):
             elapsed = self.get_run_time()

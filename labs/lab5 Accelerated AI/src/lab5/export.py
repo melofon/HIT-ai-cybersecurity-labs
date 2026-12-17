@@ -11,7 +11,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from lab5.config import Settings, load_settings
+from lab5.config import SLA_MAX_LAG, SLA_P95_E2E_MS, Settings, load_settings
 
 app = typer.Typer(help="Query ClickHouse (inside ClickStack) and export Lab 5 run comparisons to CSV.")
 console = Console()
@@ -83,6 +83,7 @@ def fetch_run_summary(settings: Settings, run_ids: list[str] | None = None) -> p
         'lab5.queue_wait.ms',
         'lab5.preprocess.ms',
         'lab5.inference.ms',
+        'lab5.enrich.ms',
         'lab5.e2e_latency.ms',
         'lab5.batch.size'
     )
@@ -120,25 +121,46 @@ def fetch_run_summary(settings: Settings, run_ids: list[str] | None = None) -> p
     """
     sum_rows = _query_clickhouse(settings, sum_sql)
 
-    # 3. Gauges: throughput, utilization, lag, cpu, health
+    # 3. Gauges. Every worker reports its own throughput and lag, so sum them per 4 s step first,
+    #    then take average / peak over time. Utilization is averaged over workers.
     gauge_sql = f"""
     SELECT
-        Attributes['run_id'] AS run_id,
-        Attributes['engine'] AS engine,
-        MetricName AS metric,
-        avg(Value) AS avg_val,
-        max(Value) AS max_val,
-        uniqExact(Attributes['worker_id']) AS n_workers
-    FROM otel_metrics_gauge
-    WHERE MetricName IN (
-        'lab5.worker.throughput_eps',
-        'lab5.worker.utilization_pct',
-        'lab5.consumer.lag',
-        'lab5.worker.cpu_pct',
-        'lab5.pipeline.health_level'
+        run_id,
+        engine,
+        metric,
+        avgIf(value, value > 0) AS avg_val,
+        max(value) AS max_val,
+        max(workers) AS n_workers
+    FROM (
+        SELECT
+            run_id,
+            engine,
+            metric,
+            step,
+            if(metric IN ('lab5.worker.throughput_eps', 'lab5.consumer.lag'), sum(v),
+               if(metric = 'lab5.worker.utilization_pct', avg(v), max(v))) AS value,
+            count() AS workers
+        FROM (
+            SELECT
+                Attributes['run_id'] AS run_id,
+                Attributes['engine'] AS engine,
+                MetricName AS metric,
+                Attributes['worker_id'] AS worker_id,
+                toStartOfInterval(TimeUnix, INTERVAL 4 SECOND) AS step,
+                avg(Value) AS v
+            FROM otel_metrics_gauge
+            WHERE MetricName IN (
+                'lab5.worker.throughput_eps',
+                'lab5.worker.utilization_pct',
+                'lab5.consumer.lag',
+                'lab5.pipeline.health_level'
+            )
+            AND Attributes['run_id'] != ''
+            {run_filter}
+            GROUP BY run_id, engine, metric, worker_id, step
+        )
+        GROUP BY run_id, engine, metric, step
     )
-    AND Attributes['run_id'] != ''
-    {run_filter}
     GROUP BY run_id, engine, metric
     """
     gauge_rows = _query_clickhouse(settings, gauge_sql)
@@ -207,7 +229,8 @@ def fetch_run_summary(settings: Settings, run_ids: list[str] | None = None) -> p
             e = hist_agg.get((run_id, engine, m))
             if not e or not e["buckets"]:
                 return 0.0
-            return round(_histogram_quantile(e["bounds"], e["buckets"], q), 2)
+            # Interpolation inside a wide bucket can overshoot the largest value really observed
+            return round(min(_histogram_quantile(e["bounds"], e["buckets"], q), e["max"]), 2)
 
         def _h_max(m: str) -> float:
             e = hist_agg.get((run_id, engine, m))
@@ -222,34 +245,35 @@ def fetch_run_summary(settings: Settings, run_ids: list[str] | None = None) -> p
 
         e2e_p95 = _h_q("lab5.e2e_latency.ms", 0.95)
         e2e_p99 = _h_q("lab5.e2e_latency.ms", 0.99)
-        max_lag = int(round(float(lag_entry.get("max_val", 0.0))))
-        peak_health = int(round(float(health_entry.get("max_val", 0.0))))
+        max_lag = int(round(float(lag_entry.get("max_val") or 0.0)))
+        peak_health = int(round(float(health_entry.get("max_val") or 0.0)))
         health_label = {0: "NORMAL", 1: "HIGH_LOAD", 2: "OVERLOADED"}.get(peak_health, "UNKNOWN")
-        sla_pass = (e2e_p95 <= 300.0) and (max_lag <= 150)
+        sla_pass = (e2e_p95 <= SLA_P95_E2E_MS) and (max_lag <= SLA_MAX_LAG)
 
         records.append(
             {
                 "run_id": run_id,
                 "engine": engine,
+                "sla_status": "PASS" if sla_pass else "FAIL",
+                "peak_health": health_label,
                 "workers": int(thr_entry.get("n_workers", 1) or 1),
                 "produced_events": produced_by_run.get(run_id, 0),
                 "processed_events": int(float(proc_entry.get("total_val", 0))),
                 "anomalies_detected": int(float(anom_entry.get("total_val", 0))),
                 "avg_batch_size": _h_mean("lab5.batch.size"),
-                "avg_throughput_eps": round(float(thr_entry.get("avg_val", 0.0)), 1),
-                "peak_throughput_eps": round(float(thr_entry.get("max_val", 0.0)), 1),
-                "avg_util_pct": round(float(util_entry.get("avg_val", 0.0)), 1),
-                "max_util_pct": round(float(util_entry.get("max_val", 0.0)), 1),
+                "avg_throughput_eps": round(float(thr_entry.get("avg_val") or 0.0), 1),
+                "peak_throughput_eps": round(float(thr_entry.get("max_val") or 0.0), 1),
+                "avg_util_pct": round(float(util_entry.get("avg_val") or 0.0), 1),
+                "max_util_pct": round(float(util_entry.get("max_val") or 0.0), 1),
                 "max_consumer_lag": max_lag,
                 "mean_queue_wait_ms": _h_mean("lab5.queue_wait.ms"),
                 "mean_preprocess_ms": _h_mean("lab5.preprocess.ms"),
                 "mean_inference_ms": _h_mean("lab5.inference.ms"),
+                "mean_enrich_ms": _h_mean("lab5.enrich.ms"),
                 "mean_e2e_ms": _h_mean("lab5.e2e_latency.ms"),
                 "p95_e2e_ms": e2e_p95,
                 "p99_e2e_ms": e2e_p99,
                 "max_e2e_ms": _h_max("lab5.e2e_latency.ms"),
-                "peak_health": health_label,
-                "sla_status": "PASS" if sla_pass else "FAIL",
             }
         )
 
@@ -257,7 +281,7 @@ def fetch_run_summary(settings: Settings, run_ids: list[str] | None = None) -> p
 
 
 def fetch_timeseries(settings: Settings, run_ids: list[str] | None = None) -> pd.DataFrame:
-    """Fetch 2-second time-series for throughput, lag, and utilization from ClickHouse."""
+    """Fetch 4-second time-series (summed over workers) for throughput, lag, and utilization from ClickHouse."""
     run_filter = ""
     if run_ids:
         quoted = ", ".join(f"'{r.replace(chr(39), '')}'" for r in run_ids)
@@ -265,19 +289,29 @@ def fetch_timeseries(settings: Settings, run_ids: list[str] | None = None) -> pd
 
     sql = f"""
     SELECT
-        TimeUnix AS ts,
-        Attributes['run_id'] AS run_id,
-        Attributes['engine'] AS engine,
-        MetricName AS metric,
-        avg(Value) AS value
-    FROM otel_metrics_gauge
-    WHERE MetricName IN (
-        'lab5.worker.throughput_eps',
-        'lab5.consumer.lag',
-        'lab5.worker.utilization_pct'
+        ts,
+        run_id,
+        engine,
+        metric,
+        if(metric = 'lab5.worker.utilization_pct', avg(v), sum(v)) AS value
+    FROM (
+        SELECT
+            toStartOfInterval(TimeUnix, INTERVAL 4 SECOND) AS ts,
+            Attributes['run_id'] AS run_id,
+            Attributes['engine'] AS engine,
+            Attributes['worker_id'] AS worker_id,
+            MetricName AS metric,
+            avg(Value) AS v
+        FROM otel_metrics_gauge
+        WHERE MetricName IN (
+            'lab5.worker.throughput_eps',
+            'lab5.consumer.lag',
+            'lab5.worker.utilization_pct'
+        )
+        AND Attributes['run_id'] != ''
+        {run_filter}
+        GROUP BY ts, run_id, engine, worker_id, metric
     )
-    AND Attributes['run_id'] != ''
-    {run_filter}
     GROUP BY ts, run_id, engine, metric
     ORDER BY ts ASC
     """

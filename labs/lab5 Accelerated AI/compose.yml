@@ -3,7 +3,7 @@ services:
   # Redpanda (Kafka-compatible broker + HTTP Pandaproxy :8082)
   # ------------------------------------------------------------
   redpanda:
-    image: redpandadata/redpanda:v24.1.5
+    image: redpandadata/redpanda:v24.3.18
     container_name: lab5-redpanda
     command:
       - redpanda
@@ -22,7 +22,7 @@ services:
       - --kafka-addr
       - internal://0.0.0.0:29092,external://0.0.0.0:9092
       - --advertise-kafka-addr
-      - internal://redpanda:29092,external://localhost:9092
+      - internal://redpanda:29092,external://127.0.0.1:9092
       - --pandaproxy-addr
       - internal://0.0.0.0:28082,external://0.0.0.0:8082
       - --advertise-pandaproxy-addr
@@ -31,10 +31,13 @@ services:
       - 0.0.0.0:33145
       - --advertise-rpc-addr
       - redpanda:33145
+      # Answer producers after 5 ms instead of the default 100 ms
+      - --set
+      - pandaproxy_client.produce_batch_delay_ms=5
     ports:
-      - "9092:9092"   # Kafka API (optional)
-      - "8082:8082"   # Redpanda HTTP Proxy (Pandaproxy) - used by Locust & Worker
-      - "9644:9644"   # Redpanda Admin API
+      - "127.0.0.1:9092:9092"   # Kafka API - used by the workers
+      - "127.0.0.1:8082:8082"   # Redpanda HTTP Proxy (Pandaproxy) - used by Locust
+      - "127.0.0.1:9644:9644"   # Redpanda Admin API
     healthcheck:
       test:
         - CMD-SHELL
@@ -49,7 +52,7 @@ services:
 
   # One-shot topic bootstrap (1-partition & 4-partition topics for scaling experiments)
   redpanda-init:
-    image: redpandadata/redpanda:v24.1.5
+    image: redpandadata/redpanda:v24.3.18
     container_name: lab5-redpanda-init
     depends_on:
       redpanda:
@@ -60,7 +63,6 @@ services:
       - |
         rpk topic create secops.raw.1p -p 1 -r 1 --brokers=redpanda:29092 || true
         rpk topic create secops.raw.4p -p 4 -r 1 --brokers=redpanda:29092 || true
-        rpk topic create secops.alerts -p 1 -r 1 --brokers=redpanda:29092 || true
         rpk topic list --brokers=redpanda:29092
     restart: "no"
     networks:
@@ -70,16 +72,16 @@ services:
   # ClickStack Local All-in-One (ClickHouse + OTel Collector + HyperDX UI, no login required)
   # ------------------------------------------------------------
   clickstack:
-    image: clickhouse/clickstack-local:latest
+    image: clickhouse/clickstack-local@sha256:a37c952c78dd329a1ba50f315891434b7c58aba125ab5f0af57fd9c187c2441c
     container_name: lab5-clickstack
     environment:
       HYPERDX_OTEL_BATCH_TIMEOUT: "1s"
       HYPERDX_OTEL_BATCH_SEND_BATCH_SIZE: "200"
     ports:
-      - "8080:8080"   # ClickStack (HyperDX) UI
-      - "4317:4317"   # OTLP gRPC
-      - "4318:4318"   # OTLP HTTP
-      - "8123:8123"   # ClickHouse HTTP (for Streamlit & CSV export)
+      - "127.0.0.1:8080:8080"   # ClickStack (HyperDX) UI
+      - "127.0.0.1:4317:4317"   # OTLP gRPC
+      - "127.0.0.1:4318:4318"   # OTLP HTTP
+      - "127.0.0.1:8123:8123"   # ClickHouse HTTP (for Streamlit & CSV export)
     volumes:
       - clickstack-db:/data/db
       - clickstack-ch-data:/var/lib/clickhouse
@@ -98,7 +100,7 @@ services:
     environment:
       KAFKA_BROKERS: redpanda:29092
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
     depends_on:
       redpanda:
         condition: service_healthy

@@ -5,8 +5,10 @@ from pathlib import Path
 import numpy as np
 from starlette.testclient import TestClient
 
+from lab5.consumer import decode
 from lab5.engines import create_engine
 from lab5.events import generate_event, map_mitre
+from lab5.export import _histogram_quantile
 from lab5.server import create_asgi_app
 from lab5.telemetry import compute_health_level
 from lab5.train import train_and_export
@@ -65,3 +67,22 @@ def test_health_levels() -> None:
     assert compute_health_level(75.0, 20) == (1, "HIGH_LOAD")
     assert compute_health_level(95.0, 50) == (2, "OVERLOADED")
     assert compute_health_level(20.0, 500) == (2, "OVERLOADED")
+
+
+def test_decode_ignores_broken_messages() -> None:
+    class Msg:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def value(self):
+            return self.raw
+
+    assert decode(Msg(b'{"event": {"a": 1}}')) == {"event": {"a": 1}}
+    assert decode(Msg(b"not json")) == {}
+    assert decode(Msg(b"[1, 2]")) == {}
+    assert decode(Msg(None)) == {}
+
+
+def test_histogram_quantile_interpolates() -> None:
+    assert _histogram_quantile([10.0, 20.0], [0, 10, 0], 0.5) == 15.0
+    assert _histogram_quantile([10.0, 20.0], [], 0.5) == 0.0

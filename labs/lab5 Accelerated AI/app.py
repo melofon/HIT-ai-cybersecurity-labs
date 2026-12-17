@@ -6,10 +6,9 @@ import os
 import httpx
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
 
-from lab5.config import load_settings
+from lab5.config import SLA_MAX_LAG, SLA_P95_E2E_MS, load_settings
 from lab5.export import fetch_mitre_breakdown, fetch_run_summary, fetch_timeseries
 from lab5.train import run_offline_benchmark, train_and_export
 
@@ -59,7 +58,7 @@ with st.sidebar:
         f"- ClickStack UI (`:8080`): {'🟢 UP' if cs_ok else '🔴 DOWN'}\n"
         f"- ClickHouse HTTP (`:8123`): {'🟢 UP' if ch_ok else '🔴 DOWN'}\n"
         f"- Locust Load UI (`:8089`): {'🟢 UP' if loc_ok else '⚪ Stopped'}\n"
-        f"- Dynamic Batch Server (`:8095`): {'🟢 UP' if srv_info else '⚪ Stopped (Stage 3)'}"
+        f"- Dynamic Batch Server (`:8095`): {'🟢 UP' if srv_info else '⚪ Stopped (Stage 5)'}"
     )
 
     if srv_info:
@@ -77,30 +76,13 @@ with st.sidebar:
     )
     st.link_button("Open Locust Load UI (:8089)", settings.locust_ui_url, width="stretch")
 
-    st.divider()
-    st.subheader("Experiment Sequence")
-    st.code(
-        "# Stage 0: Naive 1-by-1 Baseline\n"
-        "uv run lab5-worker --engine sklearn-single --batch-size 1 --topic secops.raw.1p --run-id exp0_baseline\n\n"
-        "# Stage 1: In-Process Micro-Batching\n"
-        "uv run lab5-worker --engine sklearn-batch --batch-size 64 --topic secops.raw.1p --run-id exp1_batch\n\n"
-        "# Stage 2: Compiled Treelite C++ Runtime\n"
-        "uv run lab5-worker --engine treelite --batch-size 64 --topic secops.raw.1p --run-id exp2_treelite\n\n"
-        "# Stage 3: Decoupled Dynamic Batch Server\n"
-        "uv run lab5-server --max-batch-size 64 --max-wait-ms 15\n"
-        "uv run lab5-worker --engine remote --batch-size 16 --topic secops.raw.4p --workers 4 --run-id exp3_dynbatch\n\n"
-        "# Stage 4: Scaled In-Process Treelite (4p, 4w)\n"
-        "uv run lab5-worker --engine treelite --batch-size 64 --topic secops.raw.4p --workers 4 --threads 1 --run-id exp4_scaled\n\n"
-        "# Locust Web UI (:8089)\n"
-        "uv run locust -f src/lab5/locustfile.py",
-        language="bash",
-    )
+    st.caption("Commands for every stage are in `STUDENT_GUIDE.md`.")
 
 st.title("⚡ Lab 5 — High-Load ML Infrastructure Pipeline")
 st.caption(
-    "Pure CPU high-load ML engineering (no GPU, no heavy DL containers). "
-    "Use **Tab 1** before streaming to train & benchmark Treelite, run live load in **Locust (:8089)** + **ClickStack (:8080)**, "
-    "and use **Tab 2** afterward to compare runs and export CSV."
+    "**Before** the load test: train the model and benchmark it offline (Tab 1). "
+    "**During**: generate load in Locust and watch ClickStack. "
+    "**After**: compare your runs and download the CSV (Tab 2)."
 )
 
 tab_model, tab_compare = st.tabs(["1. Model & Batch Benchmark (Before)", "2. Run Comparison & SLA Export (After)"])
@@ -148,7 +130,8 @@ with tab_model:
     st.subheader("Offline CPU Batching Benchmark (`sklearn` vs `Treelite 1T` vs `Treelite Auto`)")
     st.caption(
         "Measure pure feature encoding + inference throughput before streaming. "
-        "Watch how **micro-batching** + **Treelite C++ GTIL** cut inference latency by orders of magnitude — exposing **Amdahl's Law**."
+        "Watch how **micro-batching** + **Treelite C++ GTIL** cut the time per event. "
+        "**Amdahl's Law:** speeding up inference helps only as long as inference dominates the total time."
     )
 
     if st.button("⏱️ Run Offline CPU Benchmark", disabled=(meta is None)):
@@ -176,17 +159,17 @@ with tab_model:
         with g2:
             b64 = bench_df[bench_df["batch_size"].isin([1, 16, 64])].copy()
             b64["label"] = b64["engine"] + " (b=" + b64["batch_size"].astype(str) + ")"
-            b64["prep_per_ev"] = b64["preprocess_ms"] / b64["batch_size"]
-            b64["inf_per_ev"] = b64["inference_ms"] / b64["batch_size"]
-            fig_amdahl = go.Figure()
-            fig_amdahl.add_bar(name="Preprocess (ms/event)", x=b64["label"], y=b64["prep_per_ev"])
-            fig_amdahl.add_bar(name="Inference (ms/event)", x=b64["label"], y=b64["inf_per_ev"])
-            fig_amdahl.update_layout(
-                barmode="stack",
-                yaxis_type="log",
-                title="Amdahl's Law: Preprocess vs Inference Time (ms/event, log)",
-                yaxis_title="ms per event",
+            b64["Preprocess"] = 100 * b64["preprocess_ms"] / b64["total_ms"]
+            b64["Inference"] = 100 - b64["Preprocess"]
+            fig_amdahl = px.bar(
+                b64,
+                y="label",
+                x=["Inference", "Preprocess"],
+                orientation="h",
+                title="Where the time goes: share of batch time (%)",
+                labels={"value": "% of batch time", "label": "", "variable": ""},
             )
+            fig_amdahl.update_yaxes(autorange="reversed")
             st.plotly_chart(fig_amdahl, width="stretch")
 
         st.dataframe(bench_df, width="stretch", hide_index=True)
@@ -199,9 +182,9 @@ with tab_compare:
 
     top_l, top_m, top_r = st.columns([1, 1, 1])
     with top_l:
-        sla_p95_limit = st.number_input("SLA Limit: Max p95 E2E Latency (ms)", min_value=20, max_value=5000, value=350, step=25)
+        sla_p95_limit = st.number_input("SLA Limit: Max p95 E2E Latency (ms)", min_value=50, max_value=60000, value=int(SLA_P95_E2E_MS), step=50)
     with top_m:
-        sla_lag_limit = st.number_input("SLA Limit: Max Consumer Lag (events)", min_value=10, max_value=2000, value=150, step=25)
+        sla_lag_limit = st.number_input("SLA Limit: Max Consumer Lag (events)", min_value=10, max_value=10000, value=SLA_MAX_LAG, step=50)
     with top_r:
         st.write("")
         if st.button("🔄 Refresh from ClickHouse", width="stretch"):
@@ -218,10 +201,14 @@ with tab_compare:
             )
         else:
             all_runs = sorted(summary_df["run_id"].unique().tolist())
-            default_runs = [r for r in all_runs if not r.startswith("smoke")] or all_runs
-            selected_runs = st.multiselect("Select experiment `run_id`s to compare", options=all_runs, default=default_runs)
+            selected_runs = st.multiselect(
+                "Select `run_id`s to compare (2-6 runs are easy to read)", options=all_runs, default=all_runs[:6]
+            )
+            if not selected_runs:
+                st.info("Select at least one `run_id`.")
+                st.stop()
 
-            filtered = summary_df[summary_df["run_id"].isin(selected_runs)].copy() if selected_runs else summary_df.copy()
+            filtered = summary_df[summary_df["run_id"].isin(selected_runs)].copy()
             filtered["sla_status"] = filtered.apply(
                 lambda r: "PASS"
                 if (float(r["p95_e2e_ms"]) <= sla_p95_limit and int(r["max_consumer_lag"]) <= sla_lag_limit)
@@ -229,13 +216,26 @@ with tab_compare:
                 axis=1,
             )
 
-            st.dataframe(filtered, width="stretch", hide_index=True)
+            key_cols = [
+                "run_id", "sla_status", "engine", "workers", "peak_throughput_eps",
+                "max_consumer_lag", "max_util_pct", "p95_e2e_ms",
+            ]
+            st.dataframe(
+                filtered[key_cols].style.map(
+                    lambda v: "color: #1a7f37; font-weight: 600" if v == "PASS" else "color: #c62828; font-weight: 600",
+                    subset=["sla_status"],
+                ).format(precision=1),
+                width="stretch",
+                hide_index=True,
+            )
+            with st.expander("All columns"):
+                st.dataframe(filtered, width="stretch", hide_index=True)
 
             csv_bytes = filtered.to_csv(index=False).encode("utf-8")
             st.download_button(
                 "📥 Download Lab 5 Comparison CSV",
                 data=csv_bytes,
-                file_name="Lab5_experiment_comparison.csv",
+                file_name="lab5_comparison.csv",
                 mime="text/csv",
                 type="primary",
             )
@@ -244,21 +244,20 @@ with tab_compare:
             with ch1:
                 lat_melt = filtered.melt(
                     id_vars=["run_id", "engine"],
-                    value_vars=["mean_queue_wait_ms", "mean_preprocess_ms", "mean_inference_ms", "p95_e2e_ms"],
+                    value_vars=["mean_queue_wait_ms", "mean_preprocess_ms", "mean_inference_ms", "mean_enrich_ms"],
                     var_name="metric",
                     value_name="ms",
                 )
-                lat_melt["run_label"] = lat_melt["run_id"] + " (" + lat_melt["engine"] + ")"
+                lat_melt = lat_melt[lat_melt["ms"] > 0]
                 fig_lat = px.bar(
                     lat_melt,
-                    x="run_label",
+                    x="run_id",
                     y="ms",
                     color="metric",
                     barmode="group",
                     log_y=True,
-                    title="Latency Decomposition by Run (ms, log scale)",
+                    title="Where the time goes: mean ms per event (log scale)",
                 )
-                fig_lat.add_hline(y=sla_p95_limit, line_dash="dash", line_color="red", annotation_text=f"SLA p95 ({sla_p95_limit} ms)")
                 st.plotly_chart(fig_lat, width="stretch")
 
             with ch2:
@@ -274,11 +273,13 @@ with tab_compare:
                     labels={"peak_throughput_eps": "Peak Throughput (EPS)", "p95_e2e_ms": "p95 E2E Latency (ms)"},
                 )
                 fig_knee.update_traces(textposition="top center")
-                fig_knee.add_hline(y=sla_p95_limit, line_dash="dash", line_color="red")
+                fig_knee.add_hline(
+                    y=sla_p95_limit, line_dash="dash", line_color="red", annotation_text=f"SLA {sla_p95_limit} ms"
+                )
                 st.plotly_chart(fig_knee, width="stretch")
 
             with st.expander("📈 Time-Series Preview (Throughput / Consumer Lag / Utilization)", expanded=False):
-                ts_df = fetch_timeseries(settings, run_ids=selected_runs or None)
+                ts_df = fetch_timeseries(settings, run_ids=selected_runs)
                 if not ts_df.empty:
                     metric_pick = st.selectbox(
                         "Metric",
@@ -290,7 +291,7 @@ with tab_compare:
                     st.plotly_chart(fig_ts, width="stretch")
 
             with st.expander("🛡️ Detected Security Alerts by MITRE ATT&CK Tactic (from ClickStack Logs)", expanded=True):
-                mitre_df = fetch_mitre_breakdown(settings, run_ids=selected_runs or None)
+                mitre_df = fetch_mitre_breakdown(settings, run_ids=selected_runs)
                 if mitre_df.empty:
                     st.caption("No MITRE alert logs found for the selected runs.")
                 else:

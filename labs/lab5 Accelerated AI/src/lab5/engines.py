@@ -179,27 +179,31 @@ class TreeliteEngine(AnomalyEngine):
 
 class RemoteBatchServerEngine(AnomalyEngine):
     """
-    Stage 3 — Decoupled Dynamic Batching Inference Server (mini-Triton pattern):
+    Stage 5 — Decoupled Dynamic Batching Inference Server (mini-Triton pattern):
     Worker only runs feature encoding and sends vectors via HTTP to `lab5-server`,
     which dynamically batches concurrent worker requests through Treelite.
     """
 
     name = "remote"
 
-    def __init__(self, models_dir: Path, server_url: str = "http://localhost:8095"):
+    def __init__(self, models_dir: Path, server_url: str = "http://127.0.0.1:8095"):
         _, _, self.encoder, _ = load_model_artifacts(models_dir)
         self.server_url = server_url.rstrip("/")
         self.client = httpx.Client(base_url=self.server_url, timeout=10.0)
-        # Fail fast if inference server is not running
-        try:
-            health = self.client.get("/health")
-            health.raise_for_status()
-        except httpx.HTTPError as exc:
-            self.client.close()
-            raise RuntimeError(
-                f"Cannot reach Dynamic Batching Inference Server at {self.server_url}. "
-                "Start it first with `uv run lab5-server`."
-            ) from exc
+        # The server needs a few seconds to load the model, so wait for it before giving up
+        deadline = time.perf_counter() + 20.0
+        while True:
+            try:
+                self.client.get("/health", timeout=2.0).raise_for_status()
+                break
+            except httpx.HTTPError as exc:
+                if time.perf_counter() > deadline:
+                    self.client.close()
+                    raise RuntimeError(
+                        f"No answer from the inference server at {self.server_url}. "
+                        "Start it in another terminal with `uv run lab5-server` and wait for READY."
+                    ) from exc
+                time.sleep(0.5)
 
     def score_batch(self, events: list[dict[str, Any]], *, run_id: str = "auto") -> BatchInferenceResult:
         t0 = time.perf_counter()
@@ -237,7 +241,7 @@ def create_engine(
     models_dir: Path,
     *,
     nthread: int = 0,
-    server_url: str = "http://localhost:8095",
+    server_url: str = "http://127.0.0.1:8095",
 ) -> AnomalyEngine:
     key = engine_name.strip().lower()
     if key == "sklearn-single":

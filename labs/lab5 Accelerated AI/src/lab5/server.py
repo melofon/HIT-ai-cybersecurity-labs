@@ -243,7 +243,7 @@ def create_asgi_app(*, max_batch_size: int = 64, max_wait_ms: float = 15.0, nthr
 
 @app.command()
 def main(
-    host: str = typer.Option("0.0.0.0", help="Bind host"),
+    host: str = typer.Option("127.0.0.1", help="Bind host"),
     port: int = typer.Option(8095, help="HTTP port for the Dynamic Batching Inference Server"),
     max_batch_size: int = typer.Option(64, min=1, help="Maximum rows coalesced into one Treelite batch"),
     max_wait_ms: float = typer.Option(15.0, min=1.0, help="Maximum accumulation window (ms) before running batch"),
@@ -255,7 +255,15 @@ def main(
         flush=True,
     )
     asgi = create_asgi_app(max_batch_size=max_batch_size, max_wait_ms=max_wait_ms, nthread=threads)
-    uvicorn.run(asgi, host=host, port=port, log_level="warning")
+
+
+    class _Server(uvicorn.Server):
+        async def startup(self, sockets=None) -> None:
+            await super().startup(sockets=sockets)
+            if self.started:
+                print(f"[lab5-server] READY on http://localhost:{port} | check http://localhost:{port}/health", flush=True)
+
+    _Server(uvicorn.Config(asgi, host=host, port=port, log_level="warning")).run()
 
 
 if __name__ == "__main__":
