@@ -4,8 +4,9 @@ import multiprocessing
 import os
 import signal
 import time
-from datetime import datetime
 from collections import deque
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import psutil
@@ -14,7 +15,7 @@ from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 from rich.console import Console
 
-from lab5.config import load_settings
+from lab5.config import SLA_P95_E2E_MS, load_settings
 from lab5.consumer import StreamConsumer, decode, start_group_at_end
 from lab5.engines import ENGINE_CHOICES, create_engine
 from lab5.events import epoch_ms, map_mitre
@@ -60,6 +61,7 @@ def _run_single_worker(
     n_workers: int,
     ready_count: Any,
 ) -> None:
+    control = Path(os.environ["LAB5_CONTROL"]) if "LAB5_CONTROL" in os.environ else None
     settings = load_settings()
     worker_id = f"worker-{worker_index}"
 
@@ -131,11 +133,22 @@ def _run_single_worker(
         with ready_count.get_lock():
             ready_count.value += 1
             if ready_count.value == n_workers:
-                print(f">>> {n_workers} worker(s) READY - start Locust now with --run-id {run_id}", flush=True)
+                print(f">>> {n_workers} worker(s) READY | run_id={run_id}", flush=True)
+                if control:
+                    (control / "ready").touch()
 
         while not stop_requested:
+            if control and (control / "stop").exists():
+                break
             chunk = consumer.poll_batch(effective_bsz)
             if not chunk:
+                if control and (control / "drain").exists() and consumer.lag(strict=True) == 0:
+                    _update_gauges(rate.add(0))
+                    (control / worker_id).touch()
+                    # Stay in the group until all peers finish to avoid a rebalance.
+                    while not (control / "stop").exists():
+                        time.sleep(0.1)
+                    break
                 # Keep the gauges alive while idle (utilization -> 0, lag check)
                 if time.perf_counter() - last_status_t >= 2.0:
                     _update_gauges(rate.add(0))
@@ -269,7 +282,8 @@ def _enrich(telemetry, enrich_ms: float, n_events: int, attrs: dict[str, Any]) -
         return
     t0 = time.perf_counter()
     if trace.get_current_span().is_recording():
-        with telemetry.tracer.start_as_current_span("worker.threat_intel_lookup") as span:
+        with telemetry.tracer.start_as_current_span("worker.threat_intel_lookup", attributes=attrs) as span:
+            span.set_attribute("lab5.run_id", attrs["run_id"])
             span.set_attribute("lab5.batch_size", n_events)
             time.sleep(n_events * enrich_ms / 1000.0)
     else:
@@ -299,29 +313,34 @@ def _record_telemetry_and_alerts(
     telemetry.preprocess_ms.record(result.preprocess_ms / bsz, attributes=attrs)
     telemetry.inference_ms.record(result.inference_ms / bsz, attributes=attrs)
 
-    # Record queue wait & end-to-end latency
-    queue_waits: list[float] = []
-    e2e_latencies: list[float] = []
-    for meta in metas:
-        prod_ts = meta.get("produced_ts_ms")
-        if prod_ts is not None:
-            qw = max(0.0, recv_ms - float(prod_ts))
-            e2e = max(0.0, done_ms - float(prod_ts))
-            queue_waits.append(qw)
-            e2e_latencies.append(e2e)
+    # Synthetic labels are only used for evaluation after inference.
+    labels = [event.get("label_hint") for event in events_list]
+    if all(label in (0, 1) for label in labels):
+        telemetry.attacks_scored.add(sum(labels), attributes=attrs)
+        tp = sum(int(pred) for label, pred in zip(labels, result.predictions) if label == 1)
+        telemetry.true_positives.add(tp, attributes=attrs)
 
-    if queue_waits:
-        # Record batch mean + max so histograms stay lightweight even at high EPS
-        avg_qw = sum(queue_waits) / len(queue_waits)
-        avg_e2e = sum(e2e_latencies) / len(e2e_latencies)
-        telemetry.queue_wait_ms.record(avg_qw, attributes=attrs)
-        telemetry.e2e_latency_ms.record(avg_e2e, attributes=attrs)
-    else:
-        avg_qw = 0.0
-        avg_e2e = result.preprocess_ms + result.inference_ms
+    span = trace.get_current_span()
+    if span.is_recording():
+        span.set_attribute("lab5.anomalies", anomaly_count)
+        span.set_attribute("lab5.topic", attrs["topic"])
 
-    # Emit structured SIEM alert logs to ClickStack for detected anomalies
-    for ev, score, pred in zip(events_list, result.anomaly_scores, result.predictions):
+    # Each event has its own arrival time, even when the batch finishes together.
+    max_wait = 0.0
+    for ev, meta, score, pred in zip(events_list, metas, result.anomaly_scores, result.predictions):
+        produced = meta.get("produced_ts_ms")
+        timing = {}
+        if produced is not None:
+            wait = max(0.0, recv_ms - float(produced))
+            latency = max(0.0, done_ms - float(produced))
+            max_wait = max(max_wait, wait)
+            telemetry.queue_wait_ms.record(wait, attributes=attrs)
+            telemetry.e2e_latency_ms.record(latency, attributes=attrs)
+            timing = {
+                "lab5.queue_wait_ms": round(wait, 2),
+                "lab5.e2e_latency_ms": round(latency, 2),
+                "lab5.late": latency > SLA_P95_E2E_MS,
+            }
         if int(pred) == 1:
             tactic, technique = map_mitre(ev, 1)
             telemetry.emit_alert_log(
@@ -338,10 +357,16 @@ def _record_telemetry_and_alerts(
                     "mitre.tactic": tactic,
                     "mitre.technique": technique,
                     "ml.anomaly_score": round(float(score), 5),
-                    "lab5.queue_wait_ms": round(avg_qw, 2),
-                    "lab5.e2e_latency_ms": round(avg_e2e, 2),
+                    "lab5.worker_id": attrs["worker_id"],
+                    "lab5.load_profile": attrs["load_profile"],
+                    "lab5.topic": attrs["topic"],
+                    "lab5.batch_size": bsz,
+                    "lab5.label": {1: "attack", 0: "benign"}.get(ev.get("label_hint"), "unknown"),
+                    **timing,
                 },
             )
+    if span.is_recording():
+        span.set_attribute("lab5.max_queue_wait_ms", round(max_wait, 2))
 
 
 @app.command()
@@ -398,8 +423,15 @@ def main(
     for p in procs:
         p.start()
     try:
-        for p in procs:
-            p.join()
+        while any(p.is_alive() for p in procs):
+            if any(p.exitcode not in (None, 0) for p in procs):
+                for p in procs:
+                    if p.is_alive():
+                        p.terminate()
+                raise typer.Exit(code=1)
+            time.sleep(0.2)
+        if any(p.exitcode for p in procs):
+            raise typer.Exit(code=1)
     except KeyboardInterrupt:
         # Ctrl+C reaches the children too: give them time to flush telemetry and leave the group
         console.print("[yellow]Stopping workers...[/yellow]")

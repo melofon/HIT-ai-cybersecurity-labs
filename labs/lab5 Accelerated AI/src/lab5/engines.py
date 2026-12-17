@@ -14,6 +14,7 @@ import pandas as pd
 import treelite
 import treelite.gtil
 
+from lab5.config import ENGINE_CHOICES
 from lab5.events import FEATURE_COLS, FastFeatureEncoder
 from lab5.telemetry import inject_trace_context
 
@@ -231,9 +232,6 @@ class RemoteBatchServerEngine(AnomalyEngine):
 
     def close(self) -> None:
         self.client.close()
-
-
-ENGINE_CHOICES = ("sklearn-single", "sklearn-batch", "treelite", "remote")
 
 
 def create_engine(

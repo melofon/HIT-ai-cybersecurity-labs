@@ -35,6 +35,8 @@ class TelemetryBundle:
     # Standard pipeline metric instruments
     events_processed: Any
     anomalies_detected: Any
+    attacks_scored: Any
+    true_positives: Any
     events_produced: Any
     queue_wait_ms: Any
     preprocess_ms: Any
@@ -48,8 +50,8 @@ class TelemetryBundle:
     consumer_lag: Any
     health_level: Any
 
-    def should_trace(self, *, force: bool = False) -> bool:
-        if force or self.sample_rate >= 1.0:
+    def should_trace(self) -> bool:
+        if self.sample_rate >= 1.0:
             return True
         if self.sample_rate <= 0.0:
             return False
@@ -94,7 +96,7 @@ def init_telemetry(
         headers=headers or None,
     )
     tracer_provider.add_span_processor(
-        BatchSpanProcessor(span_exporter, schedule_delay_millis=1000, max_export_batch_size=512)
+        BatchSpanProcessor(span_exporter, schedule_delay_millis=1000, max_queue_size=8192, max_export_batch_size=512)
     )
     trace.set_tracer_provider(tracer_provider)
     tracer = trace.get_tracer(service_name)
@@ -127,7 +129,7 @@ def init_telemetry(
         endpoint=f"{settings.otlp_endpoint}/v1/logs",
         headers=headers or None,
     )
-    logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
+    logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter, schedule_delay_millis=1000, max_queue_size=8192))
     logs.set_logger_provider(logger_provider)
     otel_logger = logs.get_logger(f"lab5.alerts.{service_name}")
 
@@ -140,6 +142,8 @@ def init_telemetry(
         logger_provider=logger_provider,
         sample_rate=sample_rate,
         events_processed=meter.create_counter("lab5.events.processed", unit="1", description="Total events processed by worker"),
+        attacks_scored=meter.create_counter("lab5.attacks.scored", unit="1", description="Synthetic attacks scored"),
+        true_positives=meter.create_counter("lab5.attacks.detected", unit="1", description="Correctly flagged attacks"),
         anomalies_detected=meter.create_counter("lab5.anomalies.detected", unit="1", description="Total anomalies detected"),
         events_produced=meter.create_counter("lab5.events.produced", unit="1", description="Total events produced by Locust"),
         queue_wait_ms=meter.create_histogram("lab5.queue_wait.ms", unit="ms", description="Time spent waiting in Redpanda queue"),

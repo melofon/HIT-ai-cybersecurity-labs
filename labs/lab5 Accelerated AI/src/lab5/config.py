@@ -7,6 +7,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+ENGINE_CHOICES = ("sklearn-single", "sklearn-batch", "treelite", "remote")
+
+DEFAULT_USER_RPS = 5.0
+DEFAULT_ATTACK_PERCENT = 30
+DEFAULT_TRACE_RATE = 0.1
+
 # Default SLA used by Streamlit (editable there) and by `lab5-export`
 SLA_P95_E2E_MS = 1000.0
 SLA_MAX_LAG = 500

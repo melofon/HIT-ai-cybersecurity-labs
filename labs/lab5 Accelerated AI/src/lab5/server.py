@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -256,11 +258,19 @@ def main(
     )
     asgi = create_asgi_app(max_batch_size=max_batch_size, max_wait_ms=max_wait_ms, nthread=threads)
 
+    control = Path(os.environ["LAB5_CONTROL"]) if "LAB5_CONTROL" in os.environ else None
 
     class _Server(uvicorn.Server):
+        async def on_tick(self, counter: int) -> bool:
+            if control and (control / "server-stop").exists():
+                return True
+            return await super().on_tick(counter)
+
         async def startup(self, sockets=None) -> None:
             await super().startup(sockets=sockets)
             if self.started:
+                if control:
+                    (control / "server-ready").touch()
                 print(f"[lab5-server] READY on http://localhost:{port} | check http://localhost:{port}/health", flush=True)
 
     _Server(uvicorn.Config(asgi, host=host, port=port, log_level="warning")).run()

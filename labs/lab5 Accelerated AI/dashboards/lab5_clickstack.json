@@ -1,19 +1,184 @@
 {
   "version": "1.0.0",
-  "name": "Lab 5 — High-Load Pipeline",
-  "description": "Overload signals per run_id: produced vs processed, lag, latency, utilization and MITRE ATT&CK alerts.",
+  "name": "Lab 5  /  SOC under load",
+  "description": "Correlate ingestion, queue pressure and detection delay. Select the same run in the three source filters.",
   "tags": [
     "lab5"
   ],
   "tiles": [
     {
-      "id": "tile-produced-processed",
+      "id": "latency",
       "x": 0,
       "y": 0,
+      "w": 6,
+      "h": 4,
+      "config": {
+        "name": "End-to-end p95  /  ms",
+        "displayType": "number",
+        "source": "Metrics",
+        "select": [
+          {
+            "aggFn": "quantile",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "histogram",
+            "metricName": "lab5.e2e_latency.ms",
+            "alias": "p95",
+            "color": "chart-green",
+            "level": 0.95
+          }
+        ],
+        "where": "",
+        "groupBy": "",
+        "whereLanguage": "sql",
+        "color": "chart-green",
+        "backgroundChart": {
+          "type": "area",
+          "color": "chart-green"
+        },
+        "numberFormat": {
+          "output": "number",
+          "mantissa": 0,
+          "thousandSeparated": true
+        },
+        "colorRules": [
+          {
+            "operator": "gt",
+            "value": 1000,
+            "color": "chart-error",
+            "label": "Above limit"
+          }
+        ],
+        "granularity": "5 second",
+        "lineInterpolation": "linear"
+      }
+    },
+    {
+      "id": "busy",
+      "x": 6,
+      "y": 0,
+      "w": 6,
+      "h": 4,
+      "config": {
+        "name": "Busiest worker  /  peak %",
+        "displayType": "number",
+        "source": "Metrics",
+        "select": [
+          {
+            "aggFn": "max",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "gauge",
+            "metricName": "lab5.worker.utilization_pct",
+            "alias": "Busy",
+            "color": "chart-cyan"
+          }
+        ],
+        "where": "",
+        "groupBy": "",
+        "whereLanguage": "sql",
+        "color": "chart-cyan",
+        "backgroundChart": {
+          "type": "area",
+          "color": "chart-cyan"
+        },
+        "numberFormat": {
+          "output": "number",
+          "mantissa": 0,
+          "thousandSeparated": true
+        },
+        "colorRules": [
+          {
+            "operator": "gt",
+            "value": 90,
+            "color": "chart-error",
+            "label": "Above limit"
+          }
+        ],
+        "granularity": "5 second",
+        "lineInterpolation": "linear"
+      }
+    },
+    {
+      "id": "alerts",
+      "x": 12,
+      "y": 0,
+      "w": 6,
+      "h": 4,
+      "config": {
+        "name": "Model alerts",
+        "displayType": "number",
+        "source": "Logs",
+        "select": [
+          {
+            "aggFn": "count_distinct",
+            "alias": "Alerts",
+            "aggCondition": "",
+            "valueExpression": "LogAttributes['event.id']",
+            "color": "chart-orange"
+          }
+        ],
+        "where": "EventName = 'security.anomaly'",
+        "groupBy": "",
+        "whereLanguage": "sql",
+        "color": "chart-orange",
+        "backgroundChart": {
+          "type": "area",
+          "color": "chart-orange"
+        },
+        "numberFormat": {
+          "output": "number",
+          "mantissa": 0,
+          "thousandSeparated": true
+        },
+        "granularity": "5 second",
+        "lineInterpolation": "linear"
+      }
+    },
+    {
+      "id": "hosts",
+      "x": 18,
+      "y": 0,
+      "w": 6,
+      "h": 4,
+      "config": {
+        "name": "Distinct hosts flagged",
+        "displayType": "number",
+        "source": "Logs",
+        "select": [
+          {
+            "aggFn": "count_distinct",
+            "alias": "Hosts",
+            "aggCondition": "",
+            "valueExpression": "LogAttributes['host.name']",
+            "color": "chart-purple"
+          }
+        ],
+        "where": "EventName = 'security.anomaly'",
+        "groupBy": "",
+        "whereLanguage": "sql",
+        "color": "chart-purple",
+        "backgroundChart": {
+          "type": "area",
+          "color": "chart-purple"
+        },
+        "numberFormat": {
+          "output": "number",
+          "mantissa": 0,
+          "thousandSeparated": true
+        },
+        "granularity": "5 second",
+        "lineInterpolation": "linear"
+      }
+    },
+    {
+      "id": "flow",
+      "x": 0,
+      "y": 4,
       "w": 12,
       "h": 8,
       "config": {
-        "name": "1. Produced vs Processed - a gap means overload",
+        "name": "1  /  Event volume per interval",
         "displayType": "line",
         "source": "Metrics",
         "select": [
@@ -23,7 +188,8 @@
             "valueExpression": "",
             "metricType": "sum",
             "metricName": "lab5.events.produced",
-            "alias": "Produced"
+            "alias": "Produced",
+            "color": "chart-cyan"
           },
           {
             "aggFn": "increase",
@@ -31,23 +197,25 @@
             "valueExpression": "",
             "metricType": "sum",
             "metricName": "lab5.events.processed",
-            "alias": "Processed"
+            "alias": "Processed",
+            "color": "chart-green"
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id']",
-        "granularity": "15 second",
+        "groupBy": "",
+        "whereLanguage": "sql",
+        "granularity": "5 second",
         "lineInterpolation": "linear"
       }
     },
     {
-      "id": "tile-lag",
+      "id": "lag",
       "x": 12,
-      "y": 0,
+      "y": 4,
       "w": 12,
       "h": 8,
       "config": {
-        "name": "2. Consumer Lag (events waiting in Redpanda)",
+        "name": "2  /  Queue depth  ·  SLA 500 events",
         "displayType": "line",
         "source": "Metrics",
         "select": [
@@ -57,23 +225,25 @@
             "valueExpression": "",
             "metricType": "gauge",
             "metricName": "lab5.consumer.lag",
-            "alias": "Lag"
+            "alias": "Waiting",
+            "color": "chart-orange"
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id']",
-        "granularity": "15 second",
+        "groupBy": "",
+        "whereLanguage": "sql",
+        "granularity": "5 second",
         "lineInterpolation": "linear"
       }
     },
     {
-      "id": "tile-e2e-p95",
+      "id": "delay",
       "x": 0,
-      "y": 8,
+      "y": 12,
       "w": 12,
       "h": 8,
       "config": {
-        "name": "3. End-to-End Latency p95 (ms) - SLA is 1000 ms",
+        "name": "3  /  End-to-end delay  ·  SLA p95 1,000 ms",
         "displayType": "line",
         "source": "Metrics",
         "select": [
@@ -83,24 +253,46 @@
             "valueExpression": "",
             "metricType": "histogram",
             "metricName": "lab5.e2e_latency.ms",
-            "alias": "E2E p95",
+            "alias": "p50",
+            "color": "chart-cyan",
+            "level": 0.5
+          },
+          {
+            "aggFn": "quantile",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "histogram",
+            "metricName": "lab5.e2e_latency.ms",
+            "alias": "p95",
+            "color": "chart-orange",
             "level": 0.95
+          },
+          {
+            "aggFn": "quantile",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "histogram",
+            "metricName": "lab5.e2e_latency.ms",
+            "alias": "p99",
+            "color": "chart-pink",
+            "level": 0.99
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id']",
-        "granularity": "15 second",
+        "groupBy": "",
+        "whereLanguage": "sql",
+        "granularity": "5 second",
         "lineInterpolation": "linear"
       }
     },
     {
-      "id": "tile-latency-decomp",
+      "id": "cost",
       "x": 12,
-      "y": 8,
+      "y": 12,
       "w": 12,
       "h": 8,
       "config": {
-        "name": "4. Where the time goes: Queue Wait vs Inference p50 (ms)",
+        "name": "4  /  Time per event  ·  median ms",
         "displayType": "line",
         "source": "Metrics",
         "select": [
@@ -110,7 +302,18 @@
             "valueExpression": "",
             "metricType": "histogram",
             "metricName": "lab5.queue_wait.ms",
-            "alias": "Queue wait",
+            "alias": "Queue",
+            "color": "chart-orange",
+            "level": 0.5
+          },
+          {
+            "aggFn": "quantile",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "histogram",
+            "metricName": "lab5.preprocess.ms",
+            "alias": "Encoding",
+            "color": "chart-cyan",
             "level": 0.5
           },
           {
@@ -119,24 +322,36 @@
             "valueExpression": "",
             "metricType": "histogram",
             "metricName": "lab5.inference.ms",
-            "alias": "Inference per event",
+            "alias": "Inference",
+            "color": "chart-green",
+            "level": 0.5
+          },
+          {
+            "aggFn": "quantile",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "histogram",
+            "metricName": "lab5.enrich.ms",
+            "alias": "Lookup",
+            "color": "chart-purple",
             "level": 0.5
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id']",
-        "granularity": "15 second",
+        "groupBy": "",
+        "whereLanguage": "sql",
+        "granularity": "5 second",
         "lineInterpolation": "linear"
       }
     },
     {
-      "id": "tile-util",
+      "id": "workers",
       "x": 0,
-      "y": 16,
+      "y": 20,
       "w": 12,
       "h": 8,
       "config": {
-        "name": "5. Worker Utilization (%) - above 90 % is saturated",
+        "name": "5  /  Worker pressure  ·  %",
         "displayType": "line",
         "source": "Metrics",
         "select": [
@@ -146,36 +361,168 @@
             "valueExpression": "",
             "metricType": "gauge",
             "metricName": "lab5.worker.utilization_pct",
-            "alias": "Utilization"
+            "alias": "Busy",
+            "color": "chart-cyan"
+          },
+          {
+            "aggFn": "avg",
+            "aggCondition": "",
+            "valueExpression": "",
+            "metricType": "gauge",
+            "metricName": "lab5.worker.cpu_pct",
+            "alias": "CPU",
+            "color": "chart-purple"
           }
         ],
         "where": "",
-        "groupBy": "Attributes['run_id']",
-        "granularity": "15 second",
+        "groupBy": "",
+        "whereLanguage": "sql",
+        "granularity": "5 second",
         "lineInterpolation": "linear"
       }
     },
     {
-      "id": "tile-mitre-alerts",
+      "id": "timeline",
       "x": 12,
-      "y": 16,
+      "y": 20,
       "w": 12,
       "h": 8,
       "config": {
-        "name": "6. Security Alerts by MITRE ATT&CK Technique",
+        "name": "6  /  Alert volume by tactic",
+        "displayType": "stacked_bar",
+        "source": "Logs",
+        "select": [
+          {
+            "aggFn": "count_distinct",
+            "alias": "Alerts",
+            "aggCondition": "",
+            "valueExpression": "LogAttributes['event.id']",
+            "color": "chart-cyan"
+          }
+        ],
+        "where": "EventName = 'security.anomaly'",
+        "groupBy": "LogAttributes['mitre.tactic']",
+        "whereLanguage": "sql",
+        "granularity": "5 second",
+        "lineInterpolation": "linear"
+      }
+    },
+    {
+      "id": "tactics",
+      "x": 0,
+      "y": 28,
+      "w": 9,
+      "h": 9,
+      "config": {
+        "name": "7  /  ATT&CK techniques",
+        "displayType": "pie",
+        "source": "Logs",
+        "select": [
+          {
+            "aggFn": "count_distinct",
+            "alias": "Alerts",
+            "aggCondition": "",
+            "valueExpression": "LogAttributes['event.id']",
+            "color": "chart-cyan"
+          }
+        ],
+        "where": "EventName = 'security.anomaly'",
+        "groupBy": "LogAttributes['mitre.technique']",
+        "whereLanguage": "sql"
+      }
+    },
+    {
+      "id": "triage",
+      "x": 9,
+      "y": 28,
+      "w": 15,
+      "h": 9,
+      "config": {
+        "name": "8  /  Triage  ·  most frequently flagged hosts",
         "displayType": "table",
         "source": "Logs",
         "select": [
           {
-            "aggFn": "count",
+            "aggFn": "count_distinct",
+            "alias": "Alerts",
             "aggCondition": "",
-            "valueExpression": "",
-            "alias": "Alerts"
+            "valueExpression": "LogAttributes['event.id']",
+            "color": "chart-cyan"
+          },
+          {
+            "aggFn": "max",
+            "alias": "Worst ms",
+            "aggCondition": "",
+            "valueExpression": "toFloat64OrZero(LogAttributes['lab5.e2e_latency_ms'])",
+            "color": "chart-cyan",
+            "colorRules": [
+              {
+                "operator": "gt",
+                "value": 1000,
+                "color": "chart-error",
+                "label": "Late"
+              }
+            ]
           }
         ],
         "where": "EventName = 'security.anomaly'",
-        "groupBy": "LogAttributes['lab5.run_id'] AS run_id, LogAttributes['mitre.technique'] AS technique",
-        "whereLanguage": "sql"
+        "groupBy": "LogAttributes['host.name'] AS host, LogAttributes['mitre.technique'] AS technique",
+        "whereLanguage": "sql",
+        "groupByColumnsOnLeft": true,
+        "alternateRowBackground": true,
+        "limit": {
+          "limit": 10
+        },
+        "orderBy": "countDistinct(LogAttributes['event.id']) DESC"
+      }
+    },
+    {
+      "id": "spans",
+      "x": 0,
+      "y": 37,
+      "w": 24,
+      "h": 8,
+      "config": {
+        "name": "9  /  Sampled operations  ·  duration excludes time in Redpanda",
+        "displayType": "table",
+        "source": "Traces",
+        "select": [
+          {
+            "aggFn": "count",
+            "alias": "Spans",
+            "aggCondition": "",
+            "valueExpression": "",
+            "color": "chart-cyan"
+          },
+          {
+            "aggFn": "avg",
+            "alias": "Mean ms",
+            "aggCondition": "",
+            "valueExpression": "Duration / 1000000",
+            "color": "chart-cyan",
+            "numberFormat": {
+              "output": "number",
+              "mantissa": 2
+            }
+          },
+          {
+            "aggFn": "quantile",
+            "alias": "p95 ms",
+            "aggCondition": "",
+            "valueExpression": "Duration / 1000000",
+            "color": "chart-cyan",
+            "level": 0.95,
+            "numberFormat": {
+              "output": "number",
+              "mantissa": 2
+            }
+          }
+        ],
+        "where": "ServiceName IN ('lab5-ai-worker','lab5-locust-producer','lab5-inference-server')",
+        "groupBy": "ServiceName, SpanName",
+        "whereLanguage": "sql",
+        "groupByColumnsOnLeft": true,
+        "alternateRowBackground": true
       }
     }
   ],
@@ -199,6 +546,16 @@
       "source": "Logs",
       "appliesToSourceIds": [
         "Logs"
+      ]
+    },
+    {
+      "id": "filter-trace",
+      "type": "QUERY_EXPRESSION",
+      "name": "run_id (traces)",
+      "expression": "SpanAttributes['lab5.run_id']",
+      "source": "Traces",
+      "appliesToSourceIds": [
+        "Traces"
       ]
     }
   ]

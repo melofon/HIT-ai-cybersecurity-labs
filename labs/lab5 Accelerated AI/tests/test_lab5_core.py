@@ -86,3 +86,39 @@ def test_decode_ignores_broken_messages() -> None:
 def test_histogram_quantile_interpolates() -> None:
     assert _histogram_quantile([10.0, 20.0], [0, 10, 0], 0.5) == 15.0
     assert _histogram_quantile([10.0, 20.0], [], 0.5) == 0.0
+
+
+def test_event_latency_and_label_accounting():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from lab5.worker import _record_telemetry_and_alerts
+
+    telemetry = Mock()
+    events = [generate_event(is_anomaly=value) for value in (True, False, True)]
+    result = SimpleNamespace(predictions=np.array([1, 1, 0]), anomaly_scores=[0.2, 0.1, -0.2],
+                             preprocess_ms=1, inference_ms=2)
+    _record_telemetry_and_alerts(
+        telemetry=telemetry, events_list=events, result=result,
+        metas=[{"produced_ts_ms": ts} for ts in (100, 1190, 1199)],
+        recv_ms=1200, done_ms=1210, active_run_id="demo", engine_name="treelite",
+        attrs={"worker_id": "worker-1", "topic": "demo", "load_profile": "manual"},
+    )
+    assert [c.args[0] for c in telemetry.e2e_latency_ms.record.call_args_list] == [1110, 20, 11]
+    alerts = [c.kwargs["attributes"] for c in telemetry.emit_alert_log.call_args_list]
+    assert [a["lab5.late"] for a in alerts] == [True, False]
+    assert [a["lab5.label"] for a in alerts] == ["attack", "benign"]
+    assert telemetry.attacks_scored.add.call_args.args[0] == 2
+    assert telemetry.true_positives.add.call_args.args[0] == 1
+
+
+def test_course_verdict_and_detection_quality():
+    from lab5.export import sla_status, detection_scores
+
+    assert sla_status(1000, 500) == "PASS"
+    assert sla_status(1001, 500) == sla_status(1000, 501) == "FAIL"
+    assert sla_status(None, 0) == sla_status(1, np.nan) == "NO DATA"
+    assert detection_scores(4, 3, 5) == dict(
+        false_positives=2, missed_attacks=1, precision_pct=60.0, recall_pct=75.0
+    )
+    assert detection_scores(0, 0, 0)["recall_pct"] is None
+    assert detection_scores(None, None, 3)["false_positives"] is None

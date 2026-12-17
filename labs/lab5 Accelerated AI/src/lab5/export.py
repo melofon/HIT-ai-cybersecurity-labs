@@ -58,6 +58,23 @@ def _histogram_quantile(bounds: list[float], counts: list[int], q: float) -> flo
     return float(bounds[-1]) if bounds else 0.0
 
 
+def sla_status(p95_ms, lag, p95_limit=SLA_P95_E2E_MS, lag_limit=SLA_MAX_LAG):
+    if pd.isna(p95_ms) or pd.isna(lag):
+        return "NO DATA"
+    return "PASS" if p95_ms <= p95_limit and lag <= lag_limit else "FAIL"
+
+
+def detection_scores(attacks, hits, alerts):
+    """Recall is conditional on reaching inference. Unscored events have no verdict."""
+    if attacks is None or hits is None:
+        return dict(false_positives=None, missed_attacks=None, precision_pct=None, recall_pct=None)
+    return dict(
+        false_positives=alerts - hits, missed_attacks=attacks - hits,
+        precision_pct=round(100 * hits / alerts, 1) if alerts else None,
+        recall_pct=round(100 * hits / attacks, 1) if attacks else None,
+    )
+
+
 def fetch_run_summary(settings: Settings, run_ids: list[str] | None = None) -> pd.DataFrame:
     """Aggregate all Lab 5 experiments from ClickHouse OTel tables (handles cumulative temporality)."""
     run_filter = ""
@@ -112,7 +129,8 @@ def fetch_run_summary(settings: Settings, run_ids: list[str] | None = None) -> p
             max(Value) AS final_val,
             max(TimeUnix) AS end_ts
         FROM otel_metrics_sum
-        WHERE MetricName IN ('lab5.events.processed', 'lab5.anomalies.detected')
+        WHERE MetricName IN ('lab5.events.processed', 'lab5.anomalies.detected',
+                             'lab5.attacks.scored', 'lab5.attacks.detected')
         AND Attributes['run_id'] != ''
         {run_filter}
         GROUP BY run_id, engine, worker_id, start_ts, metric
@@ -186,6 +204,14 @@ def fetch_run_summary(settings: Settings, run_ids: list[str] | None = None) -> p
     prod_rows = _query_clickhouse(settings, prod_sql)
     produced_by_run = {r["run_id"]: int(float(r["produced_events"])) for r in prod_rows}
 
+    config_rows = _query_clickhouse(settings, """
+        SELECT LogAttributes['lab5.run_id'] AS run_id,
+               argMax(LogAttributes, Timestamp) AS config
+        FROM otel_logs WHERE EventName = 'lab5.run.start'
+        GROUP BY run_id
+    """)
+    configs = {row["run_id"]: row["config"] for row in config_rows}
+
     # Combine into a tidy per-(run_id, engine) table
     keys: set[tuple[str, str]] = set()
     for r in hist_rows:
@@ -248,18 +274,40 @@ def fetch_run_summary(settings: Settings, run_ids: list[str] | None = None) -> p
         max_lag = int(round(float(lag_entry.get("max_val") or 0.0)))
         peak_health = int(round(float(health_entry.get("max_val") or 0.0)))
         health_label = {0: "NORMAL", 1: "HIGH_LOAD", 2: "OVERLOADED"}.get(peak_health, "UNKNOWN")
-        sla_pass = (e2e_p95 <= SLA_P95_E2E_MS) and (max_lag <= SLA_MAX_LAG)
+        if not lag_entry:
+            max_lag = None
+        if (run_id, engine, "lab5.e2e_latency.ms") not in hist_agg:
+            e2e_p95 = e2e_p99 = None
+        config = configs.get(run_id, {})
+        alerts = int(float(anom_entry.get("total_val", 0)))
+
+        def counter(metric):
+            row = sum_map.get((run_id, engine, metric))
+            return int(float(row["total_val"])) if row else None
+
+        attacks = counter("lab5.attacks.scored")
+        hits = counter("lab5.attacks.detected")
 
         records.append(
             {
                 "run_id": run_id,
                 "engine": engine,
-                "sla_status": "PASS" if sla_pass else "FAIL",
+                "sla_status": sla_status(e2e_p95, max_lag),
+                "sla_p95_ms": SLA_P95_E2E_MS,
+                "sla_lag": SLA_MAX_LAG,
+                **{key: config.get("lab5." + key) for key in (
+                    "shape", "requests_per_user", "attack_percent", "produce_batch", "target_topic",
+                    "batch_size", "threads", "enrich_ms", "max_wait_ms", "max_batch_size",
+                    "trace_sample_rate", "drain_seconds",
+                )},
                 "peak_health": health_label,
                 "workers": int(thr_entry.get("n_workers", 1) or 1),
                 "produced_events": produced_by_run.get(run_id, 0),
                 "processed_events": int(float(proc_entry.get("total_val", 0))),
-                "anomalies_detected": int(float(anom_entry.get("total_val", 0))),
+                "anomalies_detected": alerts,
+                "attacks_scored": attacks,
+                "true_positives": hits,
+                **detection_scores(attacks, hits, alerts),
                 "avg_batch_size": _h_mean("lab5.batch.size"),
                 "avg_throughput_eps": round(float(thr_entry.get("avg_val") or 0.0), 1),
                 "peak_throughput_eps": round(float(thr_entry.get("max_val") or 0.0), 1),
@@ -333,20 +381,33 @@ def fetch_mitre_breakdown(settings: Settings, run_ids: list[str] | None = None) 
 
     sql = f"""
     SELECT
-        LogAttributes['lab5.run_id'] AS run_id,
-        LogAttributes['mitre.tactic'] AS mitre_tactic,
-        LogAttributes['mitre.technique'] AS mitre_technique,
+        fields['lab5.run_id'] AS run_id,
+        fields['mitre.tactic'] AS mitre_tactic,
+        fields['mitre.technique'] AS mitre_technique,
         count() AS alerts,
-        round(avg(toFloat64OrZero(LogAttributes['ml.anomaly_score'])), 4) AS avg_score
-    FROM otel_logs
-    WHERE EventName = 'security.anomaly'
-    AND LogAttributes['lab5.run_id'] != ''
-    {run_filter}
+        uniqExact(fields['host.name']) AS hosts,
+        countIf(toFloat64OrNull(fields['lab5.e2e_latency_ms']) > {SLA_P95_E2E_MS}) AS late_alerts,
+        sum(retries) AS duplicate_rows,
+        countIf(trace_id != '') AS traced,
+        round(quantile(0.95)(toFloat64OrNull(fields['lab5.e2e_latency_ms'])), 1) AS p95_ms,
+        round(avg(toFloat64OrZero(fields['ml.anomaly_score'])), 4) AS avg_score
+    FROM (
+        SELECT any(LogAttributes) AS fields, any(TraceId) AS trace_id, count() - 1 AS retries
+        FROM otel_logs
+        WHERE EventName = 'security.anomaly'
+        AND LogAttributes['lab5.run_id'] != ''
+        {run_filter}
+        GROUP BY LogAttributes['lab5.run_id'], LogAttributes['event.id']
+    )
     GROUP BY run_id, mitre_tactic, mitre_technique
     ORDER BY run_id, alerts DESC
     """
     rows = _query_clickhouse(settings, sql)
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        for col in ("alerts", "hosts", "late_alerts", "traced", "duplicate_rows"):
+            df[col] = pd.to_numeric(df[col])
+    return df
 
 
 @app.command()

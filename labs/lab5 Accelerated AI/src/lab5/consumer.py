@@ -53,23 +53,31 @@ class StreamConsumer:
         self._consumer = Consumer(_client_config(bootstrap, group_id))
         self._topic = topic
         self._next_offset: dict[int, int] = {}  # partition -> first offset not processed yet
+        self._assigned = False
         self._buffer: list[Any] = []
 
     def connect(self, timeout_s: float = 15.0) -> list[int]:
         """Join the group and return the assigned partitions (empty when there are more workers than partitions)."""
         self._consumer.subscribe([self._topic], on_assign=self._on_assign, on_revoke=self._on_revoke)
         deadline = time.perf_counter() + timeout_s
-        while not self._next_offset and time.perf_counter() < deadline:
+        while not self._assigned and time.perf_counter() < deadline:
             msg = self._consumer.poll(0.2)
             if msg is not None and msg.error() is None:
                 self._buffer.append(msg)
+        if not self._assigned:
+            raise TimeoutError(f"Timed out joining the consumer group for {self._topic}")
         return sorted(self._next_offset)
 
     def _on_assign(self, consumer, partitions) -> None:
+        # An empty assignment is valid when workers outnumber partitions.
+        self._assigned = True
+        if not partitions:
+            return
         for tp in consumer.committed(partitions, timeout=10):
             self._next_offset[tp.partition] = max(0, tp.offset)
 
     def _on_revoke(self, consumer, partitions) -> None:
+        self._assigned = False
         for tp in partitions:
             self._next_offset.pop(tp.partition, None)
 
@@ -97,13 +105,15 @@ class StreamConsumer:
                 offsets=[TopicPartition(self._topic, p, off) for p, off in ends.items()], asynchronous=True
             )
 
-    def lag(self) -> int:
+    def lag(self, *, strict: bool = False) -> int:
         """Events waiting in the partitions owned by THIS worker. Sum over workers = backlog of the topic."""
         total = 0
         for partition, next_offset in list(self._next_offset.items()):
             try:
                 _, high = self._consumer.get_watermark_offsets(TopicPartition(self._topic, partition), timeout=2)
             except KafkaException:
+                if strict:
+                    raise
                 continue
             total += max(0, high - next_offset)
         return total
