@@ -380,6 +380,8 @@ Answer **one question of your own** with a before/after measurement.
 | `uv sync` fails with `invalid peer certificate` | Your network inspects TLS. Use the system certificates: `uv sync --native-tls` |
 | Page on `http://localhost:…` does not load although the service is up | Use `http://127.0.0.1:…` instead |
 | Worker prints `ignoring events tagged run_id=…` | `--run-id` in Locust and in the worker are different |
+| Only Locust spans appear for a custom run | Start the worker with the same topic and `--run-id` as Locust. Wait for `READY`, then generate fresh load. New default consumer groups skip earlier messages. Only detected anomalies produce alert logs. |
+| Locust opens in the browser but Streamlit shows Stopped | Set `LOCUST_UI_URL` to the working browser URL in `.env` and restart Streamlit. On Windows, try `http://localhost:8089` for IPv6 support. |
 | `Model artifacts not found` | Run `uv run lab5-train` |
 | `No answer from the inference server` | Start `lab5-server` first and wait for `READY` |
 | Locust: "address already in use" | An old Locust is still running. Stop it with `Ctrl+C` |

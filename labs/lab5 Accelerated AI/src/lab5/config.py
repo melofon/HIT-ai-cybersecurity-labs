@@ -43,6 +43,6 @@ def load_settings() -> Settings:
         topic_1p=os.getenv("LAB5_TOPIC_1P", "secops.raw.1p"),
         topic_4p=os.getenv("LAB5_TOPIC_4P", "secops.raw.4p"),
         models_dir=Path(os.getenv("LAB5_MODELS_DIR", "models")),
-        locust_ui_url=os.getenv("LOCUST_UI_URL", "http://127.0.0.1:8089").rstrip("/"),
+        locust_ui_url=os.getenv("LOCUST_UI_URL", "http://localhost:8089").rstrip("/"),
         inference_server_url=os.getenv("INFERENCE_SERVER_URL", "http://127.0.0.1:8095").rstrip("/"),
     )

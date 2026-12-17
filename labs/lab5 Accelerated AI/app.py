@@ -42,15 +42,15 @@ def _server_health() -> dict | None:
 # ---------------------------------------------------------------------
 # Sidebar: Infrastructure Status & 4-Stage CLI Cheat Sheet
 # ---------------------------------------------------------------------
-with st.sidebar:
-    st.header("⚡ Lab 5 Services")
+@st.fragment(run_every="10s")
+def _service_status() -> bool:
     rp_ok = _ping(f"{settings.pandaproxy_url}/topics")
     cs_ok = _ping(settings.clickstack_ui_url)
     ch_ok = _ping(
         settings.clickhouse_url,
         params={"user": settings.clickhouse_user, "password": settings.clickhouse_password, "query": "SELECT 1"},
     )
-    loc_ok = _ping(settings.locust_ui_url)
+    loc_ok = _ping(f"{settings.locust_ui_url}/stats/requests")
     srv_info = _server_health()
 
     st.markdown(
@@ -67,7 +67,12 @@ with st.sidebar:
             f"Avg dynamic batch: **{srv_info['avg_dynamic_batch_rows']} rows** "
             f"(max={srv_info['max_batch_size']}, wait={srv_info['max_wait_ms']}ms)"
         )
+    return ch_ok
 
+
+with st.sidebar:
+    st.header("⚡ Lab 5 Services")
+    ch_ok = _service_status()
     st.link_button("Open ClickStack UI (:8080)", settings.clickstack_ui_url, width="stretch")
     st.link_button(
         "Import Lab 5 Dashboard in ClickStack",
